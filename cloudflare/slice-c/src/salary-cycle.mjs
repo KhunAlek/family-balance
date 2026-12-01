@@ -1,5 +1,6 @@
 import { addDays, compareDates, isoDate } from '../../slice-b/src/dates.mjs';
-import { statement } from './write-protocol.mjs';
+import { CARRIED_OCCURRENCES_KEY, selectCarriedOccurrences } from '../../slice-b/src/obligations.mjs';
+import { putConfigurationText, statement } from './write-protocol.mjs';
 import { buildMissingClosedWeeklySnapshots } from './weekly-freeze.mjs';
 
 const EF_DEFAULT_SATANG = 1500000;
@@ -90,6 +91,9 @@ export function planSalaryReceiptTransition(snapshot, receiptDate, source, house
   // Freeze the old cycle from the pre-reset snapshot. Only after every missing
   // closed card is planned do we reset the current-only v3 planning state.
   const frozenWeeklySnapshots = buildMissingClosedWeeklySnapshots(snapshot,currentStart,receipt,addDays(receipt,-1));
+  const carried = selectCarriedOccurrences(snapshot, receipt);
+  const carryOverStatements = carried === null ? []
+    : [putConfigurationText(householdId, CARRIED_OCCURRENCES_KEY, JSON.stringify(carried))];
   return {
     salary:true,
     advanced:true,
@@ -97,6 +101,7 @@ export function planSalaryReceiptTransition(snapshot, receiptDate, source, house
     frozenWeeklySnapshots,
     statements:[
       ...frozenWeeklySnapshots.map(insertWeeklySnapshot),
+      ...carryOverStatements,
       ...resetPlanningStatements(snapshot, householdId, receipt),
       insertCycleSource(householdId,receipt,source),
       ...(snapshot.reportingEnabled ? [statement('INSERT OR IGNORE INTO reporting_salary_cycles(household_id,cycle_start) VALUES(?,?)',householdId,receipt)] : [])

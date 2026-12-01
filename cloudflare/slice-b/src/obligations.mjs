@@ -76,6 +76,45 @@ function buildPaymentIndex(snapshot, asOfDate) {
   return index;
 }
 
+export const CARRY_OVER_EXPENSES_KEY = 'fixed_expenses_carry_over';
+export const CARRIED_OCCURRENCES_KEY = 'recovered_fixed_occurrence_ids';
+
+function configuredSet(value) {
+  try {
+    const entries = JSON.parse(value || '[]');
+    return new Set(Array.isArray(entries) ? entries : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function carryOverExpenseNames(snapshot) {
+  return configuredSet(snapshot.config?.[CARRY_OVER_EXPENSES_KEY]);
+}
+
+export function selectCarriedOccurrences(snapshot, receiptDate) {
+  const enabled = carryOverExpenseNames(snapshot);
+  if (!snapshot.fixedExpenseEnabled || !enabled.size) return null;
+
+  const cycle = snapshot.salaryCycle;
+  const carried = configuredSet(snapshot.config?.[CARRIED_OCCURRENCES_KEY]);
+  const previousSize = carried.size;
+  // Use the actual closing boundary for this calculation, even without a scheduled date.
+  const closing = { ...snapshot, salaryCycle: { ...cycle, next_salary_date: receiptDate } };
+  const outstanding = new Set(
+    remainingFixedObligations(closing, receiptDate, receiptDate).remainingItems
+      .filter(item => enabled.has(item.name))
+      .map(item => item.occurrenceKey)
+  );
+  for (const row of snapshot.obligationOccurrences || []) {
+    if (row.cycle_start === cycle.current_cycle_start &&
+        outstanding.has(`${row.obligation_name}|${row.due_date}`)) {
+      carried.add(row.occurrence_id);
+    }
+  }
+  return carried.size > previousSize ? [...carried].sort() : null;
+}
+
 export function remainingFixedObligations(snapshot, onDate, paymentsAsOfDate) {
   const cycle = snapshot.salaryCycle || {};
   const cycleStart = isoDate(cycle.current_cycle_start);
@@ -87,11 +126,25 @@ export function remainingFixedObligations(snapshot, onDate, paymentsAsOfDate) {
   const paymentIndex = buildPaymentIndex(snapshot, paymentsAsOfDate || onDate);
   const cutoverPeriod = String(snapshot.config?.obligation_payments_cutover_period || '').slice(0, 7);
   const migrationPaidPeriod = String(snapshot.salaryCycle?.salary_receipt_cutover_date || snapshot.config?.salary_receipt_cutover_date || '').slice(0, 7);
+  const recoveredIds = configuredSet(snapshot.config?.[CARRIED_OCCURRENCES_KEY]);
   const occurrences = snapshot.fixedExpenseEnabled
-    ? (snapshot.obligationOccurrences||[]).filter(row=>row.cycle_start===cycleStart).map(row=>({obligation:{...(snapshot.obligations||[]).find(x=>x.name===row.obligation_name),expected_amount_satang:row.expected_amount_satang,amount_type:row.amount_type,category:row.category},name:row.obligation_name,dueDate:parseIsoDate(row.due_date)}))
+    ? (snapshot.obligationOccurrences || [])
+      .filter(row => row.cycle_start === cycleStart ||
+        (row.cycle_start && row.cycle_start < cycleStart && recoveredIds.has(row.occurrence_id)))
+      .map(row => ({
+        obligation: {
+          ...(snapshot.obligations || []).find(item => item.name === row.obligation_name),
+          expected_amount_satang: row.expected_amount_satang,
+          amount_type: row.amount_type,
+          category: row.category,
+        },
+        name: row.obligation_name,
+        dueDate: parseIsoDate(row.due_date),
+        recoveredOccurrenceId: row.cycle_start < cycleStart ? row.occurrence_id : undefined,
+      }))
     : enumerateObligationOccurrences(snapshot.obligations || [], cycleStart, nextSalaryDate);
 
-  const items = occurrences.map(({ obligation, name, dueDate }) => {
+  const items = occurrences.map(({ obligation, name, dueDate, recoveredOccurrenceId }) => {
     const due = isoDate(dueDate);
     const expected = thb(obligation.expected_amount_satang);
     const amountType = String(obligation.amount_type || '').toLowerCase() === 'variable' ? 'Variable' : 'Fixed';
@@ -126,6 +179,7 @@ export function remainingFixedObligations(snapshot, onDate, paymentsAsOfDate) {
       dueWeekday: obligation.due_weekday,
       dueDate: due,
       occurrenceKey: `${name}|${due}`,
+      ...(recoveredOccurrenceId ? { recoveredOccurrenceId } : {}),
       status,
       legacyPaid
     };

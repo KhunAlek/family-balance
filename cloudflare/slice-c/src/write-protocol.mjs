@@ -18,6 +18,14 @@ export class FinancialWriteValidationError extends Error {
 
 export const statement = (sql, ...params) => ({ sql, params });
 
+export function putConfigurationText(householdId, key, value) {
+  return statement(
+    `INSERT INTO configuration(household_id,config_key,value_text) VALUES(?,?,?)
+     ON CONFLICT(household_id,config_key) DO UPDATE SET value_text=excluded.value_text`,
+    householdId, key, value
+  );
+}
+
 function targetForWrite(db) {
   if (!db || typeof db.prepare !== 'function') throw new Error('D1 binding is unavailable.');
   return typeof db.withSession === 'function' ? db.withSession('first-primary') : db;
